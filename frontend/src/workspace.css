@@ -211,6 +211,12 @@ button.item:hover b,
   max-width: 100%;
   text-overflow: ellipsis;
 }
+.downloads {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
 .search {
   gap: 8px;
   flex: 1;
@@ -578,6 +584,9 @@ button.item:hover b,
   }
   .toolbar select {
     flex: auto;
+  }
+  .downloads.push {
+    margin-left: 0;
   }
   .batches,
   .analytics-box {

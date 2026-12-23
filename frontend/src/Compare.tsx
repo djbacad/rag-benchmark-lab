@@ -74,7 +74,7 @@ function Details({
             ? 'PageIndex Flash · ' +
               (preview
                 ? 'TF-IDF on section titles and page openings'
-                : 'Model-selected pages from the document tree')
+                : 'Custom model selection from the tree and page openings')
             : method === 'vector'
               ? (preview ? 'TF-IDF' : 'text-embedding-3-small') +
                 ' · cosine similarity · ' +
@@ -195,11 +195,11 @@ function Answer({
             {method === 'pageindex'
               ? preview
                 ? 'Tree preview'
-                : 'Tree-based retrieval'
+                : 'Flash tree · custom page selection'
               : method === 'vector'
                 ? preview
                   ? 'TF-IDF preview'
-                  : 'Semantic search'
+                  : 'Embeddings · cosine similarity'
                 : label(cfg)}
           </span>
         </div>
@@ -343,7 +343,7 @@ function EvidenceMap({
           <span className="pageindex">PageIndex</span>
           <span className="vector">Vector RAG</span>
           <span className="both">Both</span>
-          {reference && <span className="reference">Reference</span>}
+          {refs.length > 0 && <span className="reference">Reference</span>}
         </div>
       </div>
       <div className="track" onMouseLeave={() => setFocus(undefined)}>
@@ -435,31 +435,57 @@ function Review({
           </button>
           {expanded && (
             <div className="reference-body">
-              <small>FinanceBench reference</small>
+              <small>
+                {reference.dataset} · {reference.split} reference
+              </small>
               <p>{reference.answer}</p>
               {reference.justification && <p className="muted">{reference.justification}</p>}
-              <div className="reference-actions">
-                {uniquePages(reference.evidence).map((p) => (
+              {reference.evidence.length > 0 && (
+                <div className="reference-actions">
+                  {reference.evidence
+                    .filter(
+                      (e, i, items) =>
+                        e.first_line != null || items.findIndex((x) => x.page === e.page) === i,
+                    )
+                    .map((e) => (
+                      <button
+                        className="soft reference"
+                        key={e.page + '-' + e.first_line}
+                        title={e.anchor}
+                        onClick={() =>
+                          open({
+                            doc,
+                            page: e.page,
+                            method: 'reference',
+                            start: e.first_line == null ? undefined : e.first_line - 1,
+                            end: e.last_line,
+                          })
+                        }
+                      >
+                        <FileText size={14} /> Page {e.page}
+                        {e.first_line != null &&
+                          ' · L' +
+                            e.first_line +
+                            (e.last_line === e.first_line ? '' : '–' + e.last_line)}
+                      </button>
+                    ))}
                   <button
-                    className="soft reference"
-                    key={p}
-                    onClick={() => open({ doc, page: p, method: 'reference' })}
+                    className="soft"
+                    disabled={busy || !run.done}
+                    onClick={() => action('reference')}
                   >
-                    <FileText size={14} /> Page {p}
+                    <RotateCw size={14} />
+                    Retry with reference pages
                   </button>
-                ))}
-                <button
-                  className="soft"
-                  disabled={busy || !run.done}
-                  onClick={() => action('reference')}
-                >
-                  <RotateCw size={14} />
-                  Retry with reference pages
-                </button>
-              </div>
+                </div>
+              )}
               <p className="muted">
-                Page recall checks the annotated pages. Other pages can also support a correct answer.
-                Model grades are estimates.
+                {reference.answerable
+                  ? 'Page recall checks the annotated pages. Other pages can also support a correct answer.'
+                  : 'The model should explain that the requested information is missing. Page recall does not apply.'}
+                {run.config.mode === 'preview'
+                  ? ' Preview does not grade answers.'
+                  : ' Model grades are estimates.'}
               </p>
               <div className="pair">
                 {methods.map((m) => {
@@ -469,20 +495,52 @@ function Review({
                     <div key={m} className={m}>
                       <h3>{names[m]}</h3>
                       <dl className="metrics">
-                        <dt>Page recall</dt>
-                        <dd>{pct(r.recall)}</dd>
-                        <dt>In context</dt>
-                        <dd>{pct(r.context_recall)}</dd>
-                        <dt>Cited</dt>
-                        <dd>{pct(r.cited_recall)}</dd>
+                        {reference.answerable && (
+                          <>
+                            <dt>Page recall</dt>
+                            <dd>{pct(r.recall)}</dd>
+                            <dt>In context</dt>
+                            <dd>{pct(r.context_recall)}</dd>
+                            <dt>Cited</dt>
+                            <dd>{pct(r.cited_recall)}</dd>
+                            {r.evidence_recall != null && (
+                              <>
+                                <dt>Evidence coverage</dt>
+                                <dd>{pct(r.evidence_recall)}</dd>
+                              </>
+                            )}
+                          </>
+                        )}
+                        {!reference.answerable && !g && (
+                          <>
+                            <dt>Abstention</dt>
+                            <dd>Ungraded</dd>
+                          </>
+                        )}
                         {g && (
                           <>
                             <dt>Answer</dt>
                             <dd>{g.correct ? 'Correct' : 'Incorrect'}</dd>
-                            <dt>Grounded</dt>
-                            <dd>{g.grounded ? 'Yes' : 'No'}</dd>
-                            <dt>Citation precision</dt>
-                            <dd>{pct(g.citation_precision)}</dd>
+                            {g.abstained != null && (
+                              <>
+                                <dt>Abstained</dt>
+                                <dd>{g.abstained ? 'Yes' : 'No'}</dd>
+                              </>
+                            )}
+                            {reference.answerable && (
+                              <>
+                                <dt>Grounded</dt>
+                                <dd>{g.grounded ? 'Yes' : 'No'}</dd>
+                                <dt>Citation precision</dt>
+                                <dd>{pct(g.citation_precision)}</dd>
+                                {g.fully_cited != null && (
+                                  <>
+                                    <dt>All claims cited</dt>
+                                    <dd>{g.fully_cited ? 'Yes' : 'No'}</dd>
+                                  </>
+                                )}
+                              </>
+                            )}
                           </>
                         )}
                       </dl>
@@ -550,7 +608,7 @@ export function Comparison({
   return (
     <div className="comparison">
       <div className="meta">
-        <span className="tag">{run.case_id ? 'FinanceBench' : 'Custom question'}</span>
+        <span className="tag">{run.dataset || (run.case_id ? 'FinanceBench' : 'Custom question')}</span>
         <span>{run.category}</span>
         <i />
         {label(run.config)}

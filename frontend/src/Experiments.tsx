@@ -33,7 +33,14 @@ function progress(b: Batch) {
           : 'Queued'
 }
 
-export function BatchRuns({ batches, refresh, fail }: Pick<Props, 'batches' | 'refresh' | 'fail'>) {
+function batchSample(batch: Batch, catalog: Catalog) {
+  const groups = new Set(
+    catalog.cases.filter((q) => batch.cases.includes(q.id)).map((q) => q.dataset + ' · ' + q.split),
+  )
+  return groups.size > 1 ? 'Mixed sets' : [...groups][0] || 'Archived set'
+}
+
+function BatchRuns({ batches, catalog, refresh, fail }: Omit<Props, 'config'>) {
   async function stop(b: Batch) {
     try {
       await api('batches/' + b.id + '/cancel', {})
@@ -51,7 +58,7 @@ export function BatchRuns({ batches, refresh, fail }: Pick<Props, 'batches' | 'r
           <BarChart3 size={18} />
           <div className="item">
             <b>
-              {label(b.config)} · {date(b.created)}
+              {batchSample(b, catalog)} · {label(b.config)} · {date(b.created)}
             </b>
             <small>
               {progress(b)} · {b.runs.length}/{b.total} questions{' '}
@@ -78,13 +85,17 @@ export function BatchRuns({ batches, refresh, fail }: Pick<Props, 'batches' | 'r
 }
 
 export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
+  const datasets = [...new Set(catalog.cases.map((q) => q.dataset))]
+  const [chosenDataset, setDataset] = useState('')
+  const dataset = chosenDataset || (datasets.includes('Lab 60') ? 'Lab 60' : datasets[0])
+  const cases = catalog.cases.filter((q) => q.dataset === dataset)
   const [split, setSplit] = useState('Practice')
   const [doc, setDoc] = useState('')
   const [category, setCategory] = useState('')
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
-  const filtered = catalog.cases.filter(
+  const filtered = cases.filter(
     (q) =>
       q.split === split &&
       (!doc || q.doc === doc) &&
@@ -93,6 +104,12 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
   )
   const selected = filtered.filter((q) => chosen.includes(q.id))
   const all = selected.length === filtered.length && !!selected.length
+  function clearFilters() {
+    setChosen([])
+    setDoc('')
+    setQuery('')
+    setCategory('')
+  }
   async function launch() {
     setBusy(true)
     try {
@@ -122,7 +139,37 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
             : ' · Uses paid API calls'
           : ' · Retrieval only'}
       </p>
-      <BatchRuns batches={batches} refresh={refresh} fail={fail} />
+      <BatchRuns batches={batches} catalog={catalog} refresh={refresh} fail={fail} />
+      <div className="toolbar">
+        <select
+          aria-label="Question set"
+          value={dataset || ''}
+          onChange={(e) => {
+            setDataset(e.target.value)
+            clearFilters()
+          }}
+        >
+          {datasets.map((name) => (
+            <option key={name}>{name}</option>
+          ))}
+        </select>
+        {dataset === 'Lab 60' && (
+          <div className="downloads push">
+            <span className="fine">Questions &amp; answer key</span>
+            {['csv', 'jsonl'].map((ext) => (
+              <a key={ext} className="external" download href={'/api/datasets/lab_questions_v1.' + ext}>
+                <Download size={14} /> {ext.toUpperCase()}
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+      {dataset === 'Lab 60' && (
+        <p>
+          Each report has ten questions across five categories. Eight have highlighted PDF evidence and
+          two test whether the model avoids guessing.
+        </p>
+      )}
       <div className="tabs">
         {['Practice', 'Test'].map((s) => (
           <button
@@ -130,13 +177,10 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
             aria-pressed={split === s}
             onClick={() => {
               setSplit(s)
-              setChosen([])
-              setDoc('')
-              setQuery('')
-              setCategory('')
+              clearFilters()
             }}
           >
-            {s} · {catalog.cases.filter((q) => q.split === s).length}
+            {s} · {cases.filter((q) => q.split === s).length}
           </button>
         ))}
       </div>
@@ -157,7 +201,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
         <select aria-label="Filter by report" value={doc} onChange={(e) => setDoc(e.target.value)}>
           <option value="">All reports</option>
           {catalog.docs
-            .filter((d) => catalog.cases.some((q) => q.split === split && q.doc === d.id))
+            .filter((d) => cases.some((q) => q.split === split && q.doc === d.id))
             .map((d) => (
               <option key={d.id} value={d.id}>
                 {shortDoc(d)}
@@ -170,7 +214,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
           onChange={(e) => setCategory(e.target.value)}
         >
           <option value="">All categories</option>
-          {[...new Set(catalog.cases.map((q) => q.category))].map((s) => (
+          {[...new Set(cases.filter((q) => q.split === split).map((q) => q.category))].map((s) => (
             <option key={s}>{s}</option>
           ))}
         </select>
@@ -215,20 +259,13 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
   )
 }
 
-type Metric =
-  | 'correct'
-  | 'recall'
-  | 'context_recall'
-  | 'grounded'
-  | 'citation_precision'
-  | 'cited_recall'
-  | 'seconds'
-  | 'p95'
-  | 'retrieval_s'
-  | 'tokens'
-  | 'usd'
-const metrics: Record<Metric, string> = {
-  correct: 'Answer correctness',
+const metrics = {
+  supported_correct: 'Supported accuracy',
+  correct: 'Answer accuracy',
+  abstention: 'Correct abstention',
+  false_refusal: 'False refusal',
+  evidence_recall: 'Evidence coverage',
+  all_evidence: 'All evidence supplied',
   recall: 'Retrieved page recall',
   context_recall: 'Context page recall',
   cited_recall: 'Cited page recall',
@@ -239,14 +276,57 @@ const metrics: Record<Metric, string> = {
   retrieval_s: 'Median retrieval time',
   tokens: 'Mean API tokens',
   usd: 'Mean query cost',
+  failure: 'Pipeline failure rate',
+}
+type Metric = keyof typeof metrics
+const description: Record<Metric, string> = {
+  supported_correct:
+    'Answerable questions with a correct, grounded answer and valid supporting citations for every factual claim.',
+  correct:
+    'Answerable questions with a correct answer, including the requested units and rounding. Check citation quality separately.',
+  abstention: 'Questions the report cannot answer where the model explicitly declined to guess.',
+  false_refusal: 'Answerable questions where the model declined to answer. Lower is better.',
+  evidence_recall:
+    'Average fraction of annotated line ranges fully supplied to the model after the token limit. Available for Lab 60.',
+  all_evidence:
+    'Questions where every annotated line range fit in the supplied context. Especially useful for multi-page questions.',
+  recall:
+    'Fraction of annotated PDF pages that appear among the top results. Several passages can come from the same page.',
+  context_recall: 'Fraction of annotated pages still represented after applying the context limit.',
+  cited_recall:
+    'Fraction of annotated pages cited with valid line references. Other pages can also support the answer.',
+  grounded:
+    'Answers whose factual claims follow from the supplied evidence. Only answerable questions count.',
+  citation_precision:
+    'Mean fraction of citation tags supporting the associated claim. Both answers must have citation tags.',
+  seconds: 'Median retrieval and answer time. Excludes index preparation and grading.',
+  p95: 'Time within which 95% of responses finished. Small samples mostly reflect the slowest run.',
+  retrieval_s: 'Median time to select evidence and fit it into the context budget.',
+  tokens:
+    'Mean input and output tokens for retrieval and generation, including page selection or query embedding.',
+  usd: 'Estimated cost per query including retrieval and generation. Indexing and grading are separate.',
+  failure:
+    'Completed attempts that ended with a pipeline error. Missing grades are excluded from quality metrics.',
 }
 function value(run: Run, m: Method, key: Metric): number | undefined {
   const r = run.results[m]
-  if (!r.done || r.error) return
-  if (key === 'correct' || key === 'grounded') return r.grade ? Number(r.grade[key]) : undefined
-  if (key === 'citation_precision') return r.grade?.citation_precision
+  if (!run.done) return
+  if (key === 'failure') return Number(Boolean(run.error || r.error))
+  if (run.error || !r.done || r.error) return
+  if (key === 'abstention')
+    return run.answerable === false && r.grade ? Number(r.grade.correct) : undefined
+  if (key === 'false_refusal')
+    return run.answerable && r.grade?.abstained != null ? Number(r.grade.abstained) : undefined
+  if (key === 'correct' || key === 'grounded' || key === 'supported_correct') {
+    const grade = r.grade?.[key]
+    return run.answerable !== false && grade != null ? Number(grade) : undefined
+  }
+  if (key === 'all_evidence')
+    return r.evidence_recall == null ? undefined : Number(r.evidence_recall === 1)
+  if (key === 'citation_precision')
+    return run.answerable === false ? undefined : (r.grade?.citation_precision ?? undefined)
   if (key === 'tokens' || key === 'usd') return run.config.mode === 'live' ? r.usage?.[key] : undefined
-  return r[key === 'p95' ? 'seconds' : key]
+  return r[key === 'p95' ? 'seconds' : key] ?? undefined
 }
 function aggregate(rows: Run[], key: Metric) {
   const valid = rows.filter((row) => methods.every((m) => value(row, m, key) != null))
@@ -285,8 +365,8 @@ function signature(c: Config) {
 
 const outcomes = ['Both correct', 'PageIndex only', 'Vector RAG only', 'Both missed']
 function outcome(r: Run) {
-  const left = value(r, 'pageindex', 'correct'),
-    right = value(r, 'vector', 'correct')
+  const left = r.results.pageindex.grade?.correct,
+    right = r.results.vector.grade?.correct
   if (left == null || right == null) return 'Ungraded'
   return outcomes[(left ? 0 : 2) + (right ? 0 : 1)]
 }
@@ -307,7 +387,17 @@ export function Analytics({
   const [selected, setSelected] = useState('')
   const [metric, setKey] = useState<Metric>()
   const [filter, setFilter] = useState('')
-  const pool = runs.filter((r) => !batch || r.batch === batch)
+  const [sample, setSample] = useState('')
+  const attempts = runs.filter((r) => !batch || r.batch === batch)
+  const byId = new Map(catalog.cases.map((q) => [q.id, q]))
+  function group(r: Run) {
+    if (!r.case_id) return 'Custom questions'
+    const q = byId.get(r.case_id)
+    return (r.dataset || q?.dataset || 'FinanceBench') + ' · ' + (r.split || q?.split || 'Unknown split')
+  }
+  const samples = [...new Set(attempts.map(group))]
+  const active = samples.includes(sample) ? sample : samples[0]
+  const pool = attempts.filter((r) => group(r) === active)
   const configs = [...new Set(pool.map((r) => signature(r.config)))]
   const config = configs.includes(selected) ? selected : configs[0]
   const rows = pool.filter(
@@ -317,7 +407,8 @@ export function Analytics({
       (!doc || r.doc === doc),
   )
   const graded = rows.filter((r) => outcome(r) !== 'Ungraded')
-  const key = metric || (graded.length ? 'correct' : 'recall')
+  const preferred: Metric[] = ['supported_correct', 'correct', 'abstention', 'evidence_recall', 'recall']
+  const key = metric || preferred.find((k) => aggregate(rows, k).count > 0) || 'seconds'
   const filtered = rows.filter((r) => !filter || outcome(r) === filter)
   const groups = useMemo(
     () =>
@@ -354,8 +445,8 @@ export function Analytics({
         </button>
       </div>
       <p>
-        Only completed pairs with both measurements count toward each metric. Query costs exclude
-        indexing and grading.
+        Each metric counts completed pairs with both measurements. Choose a single batch to avoid
+        counting repeated questions twice.
       </p>
       <div className="toolbar">
         <select
@@ -363,17 +454,36 @@ export function Analytics({
           value={batch || ''}
           onChange={(e) => go('analytics', e.target.value)}
         >
-          <option value="">All comparisons</option>
+          <option value="">All runs</option>
           {batches.map((b) => (
             <option key={b.id} value={b.id}>
-              {date(b.created)} · {b.total} questions
+              {batchSample(b, catalog)} · {date(b.created)} · {b.total} questions
             </option>
+          ))}
+        </select>
+        <select
+          aria-label="Dataset and split"
+          value={active || ''}
+          onChange={(e) => {
+            setSample(e.target.value)
+            setDoc('')
+            setCategory('')
+            setFilter('')
+            setKey(undefined)
+          }}
+        >
+          {samples.map((s) => (
+            <option key={s}>{s}</option>
           ))}
         </select>
         <select
           aria-label="Configuration"
           value={config || ''}
-          onChange={(e) => setSelected(e.target.value)}
+          onChange={(e) => {
+            setSelected(e.target.value)
+            setKey(undefined)
+            setFilter('')
+          }}
         >
           {configs.map((c) => (
             <option key={c}>{c}</option>
@@ -381,11 +491,13 @@ export function Analytics({
         </select>
         <select aria-label="Document filter" value={doc} onChange={(e) => setDoc(e.target.value)}>
           <option value="">All reports</option>
-          {catalog.docs.map((d) => (
-            <option key={d.id} value={d.id}>
-              {shortDoc(d)}
-            </option>
-          ))}
+          {catalog.docs
+            .filter((d) => pool.some((r) => r.doc === d.id))
+            .map((d) => (
+              <option key={d.id} value={d.id}>
+                {shortDoc(d)}
+              </option>
+            ))}
         </select>
         <select
           aria-label="Category filter"
@@ -393,14 +505,15 @@ export function Analytics({
           onChange={(e) => setCategory(e.target.value)}
         >
           <option value="">All categories</option>
-          {[...new Set(runs.map((q) => q.category))].map((s) => (
+          {[...new Set(pool.map((q) => q.category))].map((s) => (
             <option key={s}>{s}</option>
           ))}
         </select>
       </div>
       {current && (
         <p>
-          {progress(current)} · {current.runs.length}/{current.total} complete {current.error}
+          {progress(current)} · {current.runs.length}/{current.total} complete · {current.failed} failed{' '}
+          {current.error}
         </p>
       )}
       {!rows.length ? (
@@ -413,6 +526,12 @@ export function Analytics({
         </div>
       ) : (
         <>
+          {rows[0].config.mode === 'preview' && (
+            <p className="notice">
+              Offline preview uses TF-IDF for both methods. Use live mode with grading to compare model
+              answers and citations.
+            </p>
+          )}
           <div className="analytics-box">
             <div className="toolbar">
               <h3>By question type</h3>
@@ -429,6 +548,7 @@ export function Analytics({
                 ))}
               </select>
             </div>
+            <p>{description[key]}</p>
             <div className="legend">
               <span className="pageindex">PageIndex</span>
               <span className="vector">Vector RAG</span>
@@ -483,6 +603,7 @@ export function Analytics({
               <tbody>
                 {(Object.keys(metrics) as Metric[]).map((k) => {
                   const a = aggregate(rows, k)
+                  if (!a.count && k !== key) return null
                   return (
                     <tr key={k}>
                       <td>{metrics[k]}</td>
@@ -529,8 +650,9 @@ export function Analytics({
             </button>
           ))}
           <p className="fine">
-            Reference page recall measures overlap with FinanceBench annotations. A valid answer can cite
-            another page. Correctness and support are model judgments. Small samples are exploratory.
+            Page and line coverage measure overlap with annotations. Other pages can also support an
+            answer. Correctness, abstention and citation support are model judgments. Review
+            disagreements in the PDF.
           </p>
         </>
       )}

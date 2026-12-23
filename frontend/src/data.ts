@@ -30,15 +30,17 @@ export interface Doc {
 }
 export interface Question {
   id: string
+  dataset: string
   doc: string
   question: string
   category: string
   split: string
 }
 export interface Reference extends Question {
+  answerable: boolean
   answer: string
   justification?: string
-  evidence: { page: number; text: string }[]
+  evidence: { page: number; text?: string; first_line?: number; last_line?: number; anchor?: string }[]
 }
 export interface Catalog {
   configured: boolean
@@ -70,14 +72,18 @@ export interface Result {
   context_tokens?: number
   seconds?: number
   retrieval_s?: number
-  recall?: number
-  context_recall?: number
-  cited_recall?: number
+  recall?: number | null
+  context_recall?: number | null
+  cited_recall?: number | null
+  evidence_recall?: number | null
   grade_error?: string
   grade?: {
     correct: boolean
     grounded: boolean
-    citation_precision?: number
+    abstained?: boolean
+    fully_cited?: boolean
+    supported_correct?: boolean | null
+    citation_precision?: number | null
     explanation: string
     model: string
     usage: Usage
@@ -85,6 +91,9 @@ export interface Result {
 }
 export interface Run {
   id: string
+  dataset?: string
+  split?: string | null
+  answerable?: boolean | null
   doc: string
   created: string
   question: string

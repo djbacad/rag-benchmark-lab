@@ -601,7 +601,7 @@ export default function App() {
               fail={setFail}
             />
           ) : route === 'analytics' ? (
-            <Analytics catalog={catalog} runs={history} batches={batches} batch={id} />
+            <Analytics key={id} catalog={catalog} runs={history} batches={batches} batch={id} />
           ) : active ? (
             shown ? (
               <Comparison

@@ -1,15 +1,17 @@
+import csv
+import io
 import mimetypes
 from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import ai, jobs, store
-from .library import ROOT, library, pages, pdf_path, upload
+from .library import LAB_QUESTIONS, ROOT, lab_cases, library, pages, pdf_path, upload
 from .retrieval import chunks, page_text, rows_for
 from .tree import tree, tree_file
 
@@ -61,10 +63,44 @@ def catalog():
         "configured": ai.configured(),
         "docs": [dict(**d, indexed=tree_file(d["id"]).exists()) for d in docs.values()],
         "cases": [
-            {k: q[k] for k in ("id", "doc", "question", "category", "split")}
+            {k: q[k] for k in ("id", "doc", "question", "category", "split", "dataset")}
             for q in cases.values()
         ],
     }
+
+
+@app.get("/api/datasets/lab_questions_v1.jsonl")
+def lab_jsonl():
+    return FileResponse(
+        LAB_QUESTIONS, media_type="application/x-ndjson", filename=LAB_QUESTIONS.name
+    )
+
+
+@app.get("/api/datasets/lab_questions_v1.csv")
+def lab_csv():
+    output = io.StringIO(newline="")
+    columns = [
+        "id",
+        "doc",
+        "split",
+        "category",
+        "question",
+        "answerable",
+        "answer",
+        "justification",
+    ]
+    writer = csv.writer(output)
+    writer.writerow([*columns, "pdf_pages_and_lines"])
+    for q in lab_cases():
+        spans = " | ".join(
+            f"p. {e['page']} lines {e['first_line']}-{e['last_line']}" for e in q["evidence"]
+        )
+        writer.writerow([*(q[k] for k in columns), spans])
+    return Response(
+        output.getvalue().encode("utf-8-sig"),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="lab_questions_v1.csv"'},
+    )
 
 
 @app.get("/api/cases/{key}")
@@ -161,12 +197,15 @@ def replay(key: str):
     with store.LOCK:
         run = find_run(key)
         if not run["done"] or not run["case_id"]:
-            raise HTTPException(409, "Choose a finished FinanceBench run.")
+            raise HTTPException(409, "Choose a finished benchmark run.")
+        case = reference(run["case_id"])
+        if not case["evidence"]:
+            raise HTTPException(409, "This question has no reference pages to replay.")
         check_config(ai.Config(**run["config"]))
         run["done"] = False
         run["results"]["reference"] = {"status": "Queued"}
         store.save(run)
-    jobs.pool.submit(jobs.execute, run, reference(run["case_id"]), True)
+    jobs.pool.submit(jobs.execute, run, case, True)
     return {"id": key}
 
 

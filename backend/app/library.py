@@ -6,12 +6,14 @@ import os
 import re
 import uuid
 from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 from urllib.request import urlopen
 
 import pymupdf as pdf
 
 ROOT = Path(__file__).resolve().parents[2]
+LAB_QUESTIONS = ROOT / "datasets" / "lab_questions_v1.jsonl"
 LAB = Path(os.environ.get("RAG_LAB_DIR", ROOT / ".lab")).resolve()
 DATA = LAB / "financebench"
 REVISION = "cc39aeb4afdf33909ee1412188bf89035950c2eb"
@@ -45,7 +47,7 @@ TITLES = {
     "AMD_2022_10K": "AMD • 2022 10-K",
     "PEPSICO_2022_10K": "PepsiCo • 2022 10-K",
     "BOEING_2022_10K": "Boeing • 2022 10-K",
-    "ULTABEAUTY_2023Q4_EARNINGS": "Ulta Beauty • Q4 2023 earnings",
+    "ULTABEAUTY_2023Q4_EARNINGS": "Ulta Beauty • Q4 FY2022 earnings",
 }
 
 
@@ -95,6 +97,8 @@ def finance_cases():
         doc = q["doc_name"]
         yield {
             "id": q["financebench_id"],
+            "dataset": "FinanceBench",
+            "answerable": True,
             "doc": doc,
             "question": q["question"].strip(),
             "category": category(q),
@@ -111,6 +115,11 @@ def finance_cases():
                 for e in q["evidence"]
             ],
         }
+
+
+def lab_cases():
+    for q in read_jsonl(LAB_QUESTIONS):
+        yield {**q, "dataset": "Lab 60"}
 
 
 def pdf_path(doc):
@@ -135,7 +144,7 @@ def document_info(doc):
 def library():
     docs = {}
     cases = {}
-    for q in finance_cases():
+    for q in chain(finance_cases(), lab_cases()):
         if pdf_path(q["doc"]).is_file():
             cases[q["id"]] = q
             docs[q["doc"]] = document_info(q["doc"])
@@ -219,7 +228,11 @@ def setup(full=False):
             for ref in q["evidence"]:
                 if not 1 <= ref["page"] <= info["pages"]:
                     raise ValueError(f"Check PDF pagination for {doc}")
-        print(f"{doc}: {info['pages']} pages, {len(related)} questions", flush=True)
+        extra = sum(q["doc"] == doc for q in lab_cases())
+        print(
+            f"{doc}: {info['pages']} pages, {len(related)} FinanceBench + {extra} local questions",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

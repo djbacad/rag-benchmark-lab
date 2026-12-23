@@ -64,6 +64,7 @@ def arm(doc, question, cfg, method, case, publish):
         cited = evaluation.citations(answer, sources)
         metrics = {}
         if case:
+            metrics["evidence_recall"] = evaluation.evidence_recall(case["evidence"], sources)
             for name, items in (
                 ("recall", hits),
                 ("context_recall", sources),
