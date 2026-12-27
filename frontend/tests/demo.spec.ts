@@ -1,5 +1,57 @@
 import { test, expect } from '@playwright/test'
 
+test('combine FinanceBench splits without mixing old and new vector indexes', async ({ page }) => {
+  const config = { mode: 'live', model: 'gpt-5.4-mini', top_k: 6, chunk: 600, budget: 4800, grade: true }
+  const answer = { done: true, grade: { correct: true } }
+  const miss = { done: true, grade: { correct: false } }
+  const rows = ['Practice', 'Test', 'Test'].map((split, i) => ({
+    id: String(i),
+    batch: 'all',
+    created: '2026-01-01T00:00:00Z',
+    answerable: true,
+    case_id: 'sample-' + i,
+    doc: i === 0 ? '3M_2018_10K' : 'BOEING_2022_10K',
+    dataset: 'FinanceBench',
+    split,
+    done: true,
+    question: 'Sample',
+    category: 'Lookup',
+    config: i === 2 ? config : { ...config, vector_store: 'chroma' },
+    results: { pageindex: answer, vector: i === 0 ? miss : answer },
+  }))
+  await page.route('**/api/runs', (route) => route.fulfill({ json: rows }))
+  await page.goto('/#analytics/all')
+  await expect(page.getByLabel('Dataset and split')).toHaveValue('FinanceBench · Practice + Test')
+  await expect(page.getByLabel('Chart metric')).toHaveValue('correct')
+  const configSelect = page.getByLabel('Configuration')
+  await expect(configSelect).toHaveValue(/ChromaDB/)
+  await expect(page.locator('.bar-row').first()).toContainText('n = 2')
+  await configSelect.selectOption({ index: 1 })
+  await expect(configSelect).toHaveValue(/NumPy/)
+  await expect(page.locator('.bar-row').first()).toContainText('n = 1')
+})
+
+test('select a live vector index and remember it independently of preview', async ({ page }) => {
+  await page.route('**/api/catalog', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ json: { ...(await response.json()), configured: true } })
+  })
+  await page.goto('/')
+  const settings = page.getByLabel('Comparison settings')
+  const search = page.getByLabel('Vector search')
+  await settings.click()
+  await expect(search).toHaveValue('chroma')
+  await search.selectOption('numpy')
+  await page.getByText('Save settings').click()
+  await page.reload()
+  await settings.click()
+  await expect(search).toHaveValue('numpy')
+  await page.getByRole('combobox', { name: 'Mode', exact: true }).selectOption('preview')
+  await expect(search).toHaveCount(0)
+  await page.getByText('Reset defaults').click()
+  await expect(search).toHaveValue('chroma')
+})
+
 test('review PDF evidence, vote, replay, and run a batch without an API key', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -43,6 +95,10 @@ test('review PDF evidence, vote, replay, and run a batch without an API key', as
   await page.keyboard.press('Escape')
   await page.locator('nav').getByText('Benchmarks').click()
   await page.getByLabel('Question set').selectOption('FinanceBench')
+  await page.getByRole('button', { name: /^All · / }).click()
+  await expect(
+    page.getByLabel('Filter by report').locator('option[value="BOEING_2022_10K"]'),
+  ).toHaveCount(1)
   await page.getByLabel('Filter by report').selectOption('3M_2018_10K')
   await page.getByText('Select all 2 visible questions').click()
   await page.getByRole('button', { name: 'Run 2 questions' }).click()

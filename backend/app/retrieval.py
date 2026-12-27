@@ -5,7 +5,7 @@ import math
 import re
 from collections import Counter
 from functools import lru_cache
-from threading import Lock
+from threading import RLock
 from time import perf_counter
 
 import numpy as np
@@ -14,7 +14,8 @@ from . import ai
 from .library import LAB, document_info, pages, write_atomic
 from .tree import navigate, page_hint, section, tree, tree_file
 
-_index_lock = Lock()
+_index_lock = RLock()
+_OVERLAP = 0.15
 
 
 def page_text(rows):
@@ -37,7 +38,7 @@ def chunks(doc, size):
             if last == len(rows):
                 break
             overlap, next_start = 0, last
-            while next_start > first + 1 and overlap + costs[next_start - 1] <= size * 0.15:
+            while next_start > first + 1 and overlap + costs[next_start - 1] <= size * _OVERLAP:
                 next_start -= 1
                 overlap += costs[next_start]
             first = next_start
@@ -71,10 +72,59 @@ def collection(doc, size, usage, status):
     return matrix / np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-12), cached
 
 
-def vector_search(doc, matrix, cfg, question, usage):
+@lru_cache(maxsize=1)
+def chroma_client(path):
+    # Import only for live Chroma runs. The lab supplies all embeddings explicitly.
+    import chromadb
+    from chromadb.config import Settings
+
+    return chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
+
+
+def chroma_collection(doc, size, usage, status):
+    """Reuse the exact-search embedding cache, even when resuming an interrupted build."""
+    name = f"{ai.EMBED}-v1-{document_info(doc)['digest']}-{size}"
+    items = chunks(doc, size)
+    with _index_lock:
+        client = chroma_client(LAB / "chroma")
+        index = client.get_or_create_collection(
+            name=name,
+            embedding_function=None,
+            configuration={"hnsw": {"space": "cosine", "ef_search": 128}},
+        )
+        if index.count() == len(items):
+            return index, True
+
+        matrix, _ = collection(doc, size, usage, status)
+        batch_size = min(512, client.get_max_batch_size())
+        for start in range(0, len(items), batch_size):
+            status(f"Indexing passages in ChromaDB · {start} / {len(items)}")
+            end = min(start + batch_size, len(items))
+            index.upsert(
+                ids=[str(i) for i in range(start, end)],
+                embeddings=matrix[start:end],
+                metadatas=items[start:end],
+            )
+        if index.count() != len(items):
+            raise ValueError("ChromaDB passage count mismatch")
+        return index, False
+
+
+def vector_search(doc, index, cfg, question, usage):
     items = chunks(doc, cfg.chunk)
     query = np.array(ai.embed([question], usage)[0], dtype=np.float32)
-    scores = matrix @ (query / max(np.linalg.norm(query), 1e-12))
+    if cfg.vector_store == "chroma":
+        results = index.query(
+            query_embeddings=[query.tolist()],
+            n_results=min(cfg.top_k, len(items)),
+            include=["metadatas", "distances"],
+        )
+        return [
+            dict(**hit, score=round(1 - distance, 4))
+            for hit, distance in zip(results["metadatas"][0], results["distances"][0], strict=True)
+        ]
+
+    scores = index @ (query / max(np.linalg.norm(query), 1e-12))
     return [
         dict(**items[i], score=round(float(scores[i]), 4))
         for i in np.argsort(-scores, kind="stable")[: cfg.top_k]
@@ -170,11 +220,21 @@ def prepare(doc, method, cfg, status):
         index = tree(doc)
     elif cfg.mode == "live":
         status("Loading vector index")
-        index, cached = collection(doc, cfg.chunk, usage, status)
+        build = chroma_collection if cfg.vector_store == "chroma" else collection
+        index, cached = build(doc, cfg.chunk, usage, status)
     else:
         status("Preparing local passages")
         index, cached = chunks(doc, cfg.chunk), False
-    return index, dict(seconds=perf_counter() - start, cached=cached, **usage.as_dict())
+    stats = dict(seconds=perf_counter() - start, cached=cached, **usage.as_dict())
+    if method == "vector" and cfg.mode == "live":
+        stats.update(
+            vector_store=cfg.vector_store,
+            embedding_model=ai.EMBED,
+            passages=len(chunks(doc, cfg.chunk)),
+            chunk_tokens=cfg.chunk,
+            max_overlap_tokens=int(cfg.chunk * _OVERLAP),
+        )
+    return index, stats
 
 
 def retrieve(doc, method, cfg, index, question, usage):

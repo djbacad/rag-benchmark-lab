@@ -23,7 +23,18 @@ import {
   Telescope,
   Waypoints,
 } from 'lucide-react'
-import { api, methods, names, pct, secs, shortDoc, uniquePages, usd, label } from './data'
+import {
+  api,
+  methods,
+  names,
+  pct,
+  secs,
+  shortDoc,
+  uniquePages,
+  usd,
+  label,
+  vectorStoreName,
+} from './data'
 import type {
   Arm,
   Cite,
@@ -76,10 +87,12 @@ function Details({
                 ? 'TF-IDF on section titles and page openings'
                 : 'Custom model selection from the tree and page openings')
             : method === 'vector'
-              ? (preview ? 'TF-IDF' : 'text-embedding-3-small') +
+              ? (preview ? 'TF-IDF' : r.index?.embedding_model || 'text-embedding-3-small') +
                 ' · cosine similarity · ' +
                 cfg.chunk +
-                ' token passages'
+                ' tokens per passage (target) · up to ' +
+                (r.index?.max_overlap_tokens ?? cfg.chunk * 0.15) +
+                ' tokens of overlap on the same page'
               : 'Pages supplied by the benchmark'}
         </p>
         {hits.map((h, i) => {
@@ -119,6 +132,12 @@ function Details({
             <>
               <dt>Index preparation</dt>
               <dd>{r.index.cached ? 'Cached' : secs(r.index.seconds) + ' · ' + usd(r.index.usd)}</dd>
+            </>
+          )}
+          {r.index?.passages != null && (
+            <>
+              <dt>Indexed passages</dt>
+              <dd>{r.index.passages.toLocaleString()}</dd>
             </>
           )}
           <dt>Retrieval</dt>
@@ -199,7 +218,8 @@ function Answer({
               : method === 'vector'
                 ? preview
                   ? 'TF-IDF preview'
-                  : 'Embeddings · cosine similarity'
+                  : vectorStoreName(cfg) +
+                    (cfg.vector_store === 'chroma' ? ' · HNSW' : ' · exact search')
                 : label(cfg)}
           </span>
         </div>

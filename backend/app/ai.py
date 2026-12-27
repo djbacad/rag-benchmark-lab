@@ -38,6 +38,7 @@ class Config(BaseModel):
     top_k: int = Field(default=6, ge=2, le=12)
     budget: int = Field(default=4800, ge=1000, le=12000)
     chunk: Literal[300, 600, 900] = 600
+    vector_store: Literal["chroma", "numpy"] = "chroma"
     grade: bool = True
 
 

@@ -7,6 +7,7 @@ export interface Config {
   model: string
   top_k: number
   chunk: number
+  vector_store?: 'chroma' | 'numpy' // Older snapshots used NumPy.
   budget: number
   grade: boolean
 }
@@ -15,10 +16,12 @@ export const defaults: Config = {
   model: 'gpt-5.4-mini',
   top_k: 6,
   chunk: 600,
+  vector_store: 'chroma',
   budget: 4800,
   grade: true,
 }
 export const models = ['gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.4']
+export const vectorStoreName = (cfg: Config) => (cfg.vector_store === 'chroma' ? 'ChromaDB' : 'NumPy')
 export const label = (cfg: Config) =>
   cfg.mode === 'preview' ? 'Local preview' : cfg.model.replace('gpt-', 'GPT-')
 export interface Doc {
@@ -66,7 +69,13 @@ export interface Result {
   hits?: Hit[]
   sources?: Source[]
   citations?: Cite[]
-  index?: Usage & { seconds: number; cached: boolean }
+  index?: Usage & {
+    seconds: number
+    cached: boolean
+    embedding_model?: string
+    passages?: number
+    max_overlap_tokens?: number
+  }
   usage?: Usage
   retrieval_usage?: Usage
   context_tokens?: number

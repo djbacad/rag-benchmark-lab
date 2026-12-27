@@ -10,7 +10,7 @@ import {
   Search,
   Square,
 } from 'lucide-react'
-import { api, date, go, label, methods, pct, secs, shortDoc, usd } from './data'
+import { api, date, go, label, methods, pct, secs, shortDoc, usd, vectorStoreName } from './data'
 import type { Batch, Catalog, Config, Method, Run } from './data'
 
 interface Props {
@@ -33,10 +33,14 @@ function progress(b: Batch) {
           : 'Queued'
 }
 
+const financeCombined = 'FinanceBench · Practice + Test'
+
 function batchSample(batch: Batch, catalog: Catalog) {
   const groups = new Set(
     catalog.cases.filter((q) => batch.cases.includes(q.id)).map((q) => q.dataset + ' · ' + q.split),
   )
+  if (groups.size === 2 && groups.has('FinanceBench · Practice') && groups.has('FinanceBench · Test'))
+    return financeCombined
   return groups.size > 1 ? 'Mixed sets' : [...groups][0] || 'Archived set'
 }
 
@@ -58,7 +62,7 @@ function BatchRuns({ batches, catalog, refresh, fail }: Omit<Props, 'config'>) {
           <BarChart3 size={18} />
           <div className="item">
             <b>
-              {batchSample(b, catalog)} · {label(b.config)} · {date(b.created)}
+              {batchSample(b, catalog)} · {comparisonLabel(b.config)} · {date(b.created)}
             </b>
             <small>
               {progress(b)} · {b.runs.length}/{b.total} questions{' '}
@@ -95,9 +99,10 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
-  const filtered = cases.filter(
+  const splits = dataset === 'FinanceBench' ? ['Practice', 'Test', 'All'] : ['Practice', 'Test']
+  const visible = cases.filter((q) => split === 'All' || q.split === split)
+  const filtered = visible.filter(
     (q) =>
-      q.split === split &&
       (!doc || q.doc === doc) &&
       (!category || q.category === category) &&
       q.question.toLowerCase().includes(query.toLowerCase()),
@@ -132,7 +137,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
         </button>
       </div>
       <p>
-        {label(config)} · Top {config.top_k} · {config.budget.toLocaleString()} context tokens
+        {comparisonLabel(config)} · Top {config.top_k} · {config.budget.toLocaleString()} context tokens
         {config.mode === 'live'
           ? config.grade
             ? ' · Automatic grading · Uses paid API calls'
@@ -146,6 +151,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
           value={dataset || ''}
           onChange={(e) => {
             setDataset(e.target.value)
+            setSplit('Practice')
             clearFilters()
           }}
         >
@@ -171,7 +177,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
         </p>
       )}
       <div className="tabs">
-        {['Practice', 'Test'].map((s) => (
+        {splits.map((s) => (
           <button
             key={s}
             aria-pressed={split === s}
@@ -180,10 +186,15 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
               clearFilters()
             }}
           >
-            {s} · {cases.filter((q) => q.split === s).length}
+            {s} · {s === 'All' ? cases.length : cases.filter((q) => q.split === s).length}
           </button>
         ))}
       </div>
+      {split === 'All' && (
+        <p className="notice">
+          Includes practice and test questions. Use this for a combined comparison after tuning.
+        </p>
+      )}
       {split === 'Test' && (
         <p className="notice">
           Reserved Boeing questions. Use these after tuning the settings on practice questions.
@@ -201,7 +212,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
         <select aria-label="Filter by report" value={doc} onChange={(e) => setDoc(e.target.value)}>
           <option value="">All reports</option>
           {catalog.docs
-            .filter((d) => cases.some((q) => q.split === split && q.doc === d.id))
+            .filter((d) => visible.some((q) => q.doc === d.id))
             .map((d) => (
               <option key={d.id} value={d.id}>
                 {shortDoc(d)}
@@ -214,7 +225,7 @@ export function Benchmarks({ catalog, batches, config, refresh, fail }: Props) {
           onChange={(e) => setCategory(e.target.value)}
         >
           <option value="">All categories</option>
-          {[...new Set(cases.filter((q) => q.split === split).map((q) => q.category))].map((s) => (
+          {[...new Set(visible.map((q) => q.category))].map((s) => (
             <option key={s}>{s}</option>
           ))}
         </select>
@@ -349,9 +360,13 @@ function display(n: number | undefined, key: Metric) {
   if (key === 'tokens') return Math.round(n).toLocaleString()
   return pct(n)
 }
+function comparisonLabel(c: Config) {
+  return c.mode === 'live' ? label(c) + ' · ' + vectorStoreName(c) : label(c)
+}
+
 function signature(c: Config) {
   return (
-    label(c) +
+    comparisonLabel(c) +
     ' · top ' +
     c.top_k +
     ' · ' +
@@ -396,8 +411,14 @@ export function Analytics({
     return (r.dataset || q?.dataset || 'FinanceBench') + ' · ' + (r.split || q?.split || 'Unknown split')
   }
   const samples = [...new Set(attempts.map(group))]
+  if (samples.includes('FinanceBench · Practice') && samples.includes('FinanceBench · Test')) {
+    if (batch && samples.length === 2) samples.unshift(financeCombined)
+    else samples.push(financeCombined)
+  }
   const active = samples.includes(sample) ? sample : samples[0]
-  const pool = attempts.filter((r) => group(r) === active)
+  const pool = attempts.filter((r) =>
+    active === financeCombined ? group(r).startsWith('FinanceBench · ') : group(r) === active,
+  )
   const configs = [...new Set(pool.map((r) => signature(r.config)))]
   const config = configs.includes(selected) ? selected : configs[0]
   const rows = pool.filter(
@@ -407,7 +428,10 @@ export function Analytics({
       (!doc || r.doc === doc),
   )
   const graded = rows.filter((r) => outcome(r) !== 'Ungraded')
-  const preferred: Metric[] = ['supported_correct', 'correct', 'abstention', 'evidence_recall', 'recall']
+  const preferred: Metric[] =
+    active === financeCombined
+      ? ['correct', 'supported_correct', 'recall']
+      : ['supported_correct', 'correct', 'abstention', 'evidence_recall', 'recall']
   const key = metric || preferred.find((k) => aggregate(rows, k).count > 0) || 'seconds'
   const filtered = rows.filter((r) => !filter || outcome(r) === filter)
   const groups = useMemo(

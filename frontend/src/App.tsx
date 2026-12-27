@@ -112,6 +112,18 @@ function Settings({
             ))}
           </select>
         </label>
+        {form.mode === 'live' && (
+          <label>
+            Vector search
+            <select
+              value={form.vector_store}
+              onChange={(e) => set({ ...form, vector_store: e.target.value as Config['vector_store'] })}
+            >
+              <option value="chroma">ChromaDB · HNSW</option>
+              <option value="numpy">NumPy · exact</option>
+            </select>
+          </label>
+        )}
         <label>
           Vector passage size
           <select value={form.chunk} onChange={(e) => set({ ...form, chunk: Number(e.target.value) })}>
@@ -134,7 +146,7 @@ function Settings({
         <p>
           {form.mode === 'preview'
             ? 'Preview ranks PageIndex headings and text passages with TF-IDF and quotes the document. No model calls are made.'
-            : 'Live comparisons send text to OpenAI. Grading adds a separate model call per answer. Changing passage size creates new embeddings on first use.'}
+            : 'Both indexes reuse OpenAI text-embedding-3-small vectors for the same passage size. Live runs send text to OpenAI. Grading adds a model call per answer.'}
         </p>
         <footer>
           <button className="quiet" onClick={() => set(defaultsFrom(configured))}>
@@ -294,7 +306,7 @@ export default function App() {
       const data = await api<Catalog>('catalog')
       setCatalog(data)
       const saved = localStorage.getItem('lab:config')
-      const config: Config = saved ? JSON.parse(saved) : defaultsFrom(data.configured)
+      const config: Config = { ...defaultsFrom(data.configured), ...(saved && JSON.parse(saved)) }
       setCfg(data.configured ? config : defaultsFrom(false))
       const runs = await reload()
       if (!location.hash) go(runs.length ? 'compare' : 'new', runs[0]?.id)

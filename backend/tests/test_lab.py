@@ -6,7 +6,6 @@ from threading import Event
 from time import monotonic, sleep
 
 import numpy as np
-import pymupdf as pdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,6 +14,8 @@ from app.main import app
 
 
 def test_page_row_and_citation_coordinates():
+    import pymupdf as pdf
+
     with pdf.open() as doc:
         page = doc.new_page()
         page.insert_text((60, 120), "Sales")
@@ -69,6 +70,8 @@ def test_judging_rules(monkeypatch, answerable, abstained, reply, correct, suppo
 
     def fake_grader(model, prompt, data, schema, usage):
         assert json.loads(data)["answerable"] is answerable
+        constraints = schema.model_json_schema()["properties"]["supported"]
+        assert constraints["minItems"] == constraints["maxItems"] == len(cited)
         return schema(
             correct=True,
             grounded=True,
@@ -105,6 +108,8 @@ def test_lab_questions_balanced_and_unique():
 
 @pytest.mark.parametrize("doc", library.STARTER)
 def test_lab_answer_key_matches_freshly_extracted_pdf(doc):
+    import pymupdf as pdf
+
     path = library.pdf_path(doc)
     if not path.is_file():
         pytest.skip("Download the starter reports with python -m app.library")
@@ -149,9 +154,55 @@ def test_vector_ranking_and_persistent_cache(monkeypatch, tmp_path):
     index, cached = retrieval.collection("doc", 600, ai.Usage(), lambda s: None)
     assert not cached and np.allclose(index[0], [0.6, 0.8])
     assert retrieval.collection("doc", 600, ai.Usage(), lambda s: None)[1]
-    result = retrieval.vector_search("doc", index, ai.Config(), "query", ai.Usage())
+    cfg = ai.Config(vector_store="numpy")
+    result = retrieval.vector_search("doc", index, cfg, "query", ai.Usage())
     assert result[0]["page"] == 2 and result[1]["score"] == 0.8
     assert calls == [["alpha", "beta"], ["query"]]
+
+
+def test_chroma_reuses_embeddings_and_preserves_citations(monkeypatch, tmp_path):
+    monkeypatch.setattr(retrieval, "LAB", tmp_path)
+    monkeypatch.setattr(retrieval, "document_info", lambda doc: {"digest": doc})
+    monkeypatch.setattr(retrieval, "pages", lambda doc: [[{"text": "a"}], [{"text": "b"}]])
+    retrieval.chunks.cache_clear()
+    calls = []
+
+    def embed(texts, usage):
+        calls.append(texts)
+        return [[3, 4] if text == "a" else [0, 1] for text in texts]
+
+    monkeypatch.setattr(ai, "embed", embed)
+    cfg = ai.Config()
+    exact = ai.Config(vector_store="numpy")
+    assert cfg.vector_store == "chroma"
+
+    def prepare(config):
+        return retrieval.prepare("test-doc", "vector", config, lambda s: None)
+
+    def close():
+        retrieval.chroma_client(tmp_path / "chroma").close()
+        retrieval.chroma_client.cache_clear()
+
+    try:
+        matrix, _ = prepare(exact)
+        idx, stats = prepare(cfg)
+        assert not stats["cached"] and stats["embedding_model"] == ai.EMBED
+        assert stats["passages"] == 2 and stats["max_overlap_tokens"] == 90
+        assert calls == [["a", "b"]]
+        close()
+        idx, stats = prepare(cfg)
+        assert stats["cached"] and idx.count() == 2
+        hits = retrieval.retrieve("test-doc", "vector", cfg, idx, "query", ai.Usage())
+        assert hits == retrieval.vector_search("test-doc", matrix, exact, "query", ai.Usage())
+        assert hits[0]["page"] == 2 and hits[1]["score"] == 0.8
+        _, sources = retrieval.pack("test-doc", hits, cfg.budget)
+        assert sources[0]["lines"] == ["b"] and sources[1]["lines"] == ["a"]
+        other, _ = prepare(ai.Config(chunk=300))
+        assert other.name != idx.name
+        assert calls == [["a", "b"], ["query"], ["query"], ["a", "b"]]
+    finally:
+        close()
+        retrieval.chunks.cache_clear()
 
 
 def test_both_arms_have_fixed_budget_and_no_reference_leak(monkeypatch):
@@ -221,6 +272,8 @@ def test_api_blocks_unavailable_models_or_invalid_inputs(client):
 
 
 def test_upload_stays_local(client, monkeypatch, tmp_path):
+    import pymupdf as pdf
+
     monkeypatch.setattr(library, "DATA", tmp_path)
     with pdf.open() as book:
         book.new_page().insert_text((50, 60), "Test passage")
